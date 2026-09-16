@@ -28,6 +28,8 @@ features:
 - ReadMimeType
 - SetTier
 - SlowModTime
+- UserMetadata
+- WriteMetadata
 - WriteMimeType
 hashes:
 - md5

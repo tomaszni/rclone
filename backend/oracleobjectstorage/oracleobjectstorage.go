@@ -45,32 +45,57 @@ func init() {
 }
 
 var systemMetadataInfo = map[string]fs.MetadataHelp{
-	"opc-meta-mode": {
+	"cache-control": {
+		Help:    "Cache-Control header",
+		Type:    "string",
+		Example: "no-cache",
+	},
+	"content-disposition": {
+		Help:    "Content-Disposition header",
+		Type:    "string",
+		Example: "inline",
+	},
+	"content-encoding": {
+		Help:    "Content-Encoding header",
+		Type:    "string",
+		Example: "gzip",
+	},
+	"content-language": {
+		Help:    "Content-Language header",
+		Type:    "string",
+		Example: "en-US",
+	},
+	"content-type": {
+		Help:    "Content-Type header",
+		Type:    "string",
+		Example: "text/plain",
+	},
+	"mode": {
 		Help:    "File type and mode",
 		Type:    "octal, unix style",
 		Example: "0100664",
 	},
-	"opc-meta-uid": {
+	"uid": {
 		Help:    "User ID of owner",
 		Type:    "decimal number",
 		Example: "500",
 	},
-	"opc-meta-gid": {
+	"gid": {
 		Help:    "Group ID of owner",
 		Type:    "decimal number",
 		Example: "500",
 	},
-	"opc-meta-atime": {
+	"atime": {
 		Help:    "Time of last access",
 		Type:    "ISO 8601",
 		Example: "2025-06-30T22:27:43-04:00",
 	},
-	"opc-meta-mtime": {
+	"mtime": {
 		Help:    "Time of last modification",
 		Type:    "ISO 8601",
 		Example: "2025-06-30T22:27:43-04:00",
 	},
-	"opc-meta-btime": {
+	"btime": {
 		Help:    "Time of file birth (creation)",
 		Type:    "ISO 8601",
 		Example: "2025-06-30T22:27:43-04:00",
@@ -125,6 +150,8 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	f.setRoot(root)
 	f.features = (&fs.Features{
 		ReadMetadata:      true,
+		WriteMetadata:     true,
+		UserMetadata:      true,
 		ReadMimeType:      true,
 		WriteMimeType:     true,
 		BucketBased:       true,
@@ -861,6 +888,18 @@ func (o *Object) Metadata(ctx context.Context) (metadata fs.Metadata, err error)
 	}
 	if o.mimeType != "" {
 		metadata["content-type"] = o.mimeType
+	}
+	if o.cacheControl != "" {
+		metadata["cache-control"] = o.cacheControl
+	}
+	if o.contentDisposition != "" {
+		metadata["content-disposition"] = o.contentDisposition
+	}
+	if o.contentEncoding != "" {
+		metadata["content-encoding"] = o.contentEncoding
+	}
+	if o.contentLanguage != "" {
+		metadata["content-language"] = o.contentLanguage
 	}
 
 	if !o.lastModified.IsZero() {

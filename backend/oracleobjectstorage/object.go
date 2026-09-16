@@ -50,13 +50,17 @@ var matchMd5 = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // Object describes a oci bucket object
 type Object struct {
-	fs           *Fs               // what this object is part of
-	remote       string            // The remote path
-	md5          string            // MD5 hash if known
-	bytes        int64             // Size of the object
-	lastModified time.Time         // The modified time of the object if known
-	meta         map[string]string // The object metadata if known - may be nil
-	mimeType     string            // Content-Type of the object
+	fs                 *Fs               // what this object is part of
+	remote             string            // The remote path
+	md5                string            // MD5 hash if known
+	bytes              int64             // Size of the object
+	lastModified       time.Time         // The modified time of the object if known
+	meta               map[string]string // The object metadata if known - may be nil
+	mimeType           string            // Content-Type of the object
+	cacheControl       string            // Cache-Control of the object if known
+	contentDisposition string            // Content-Disposition of the object if known
+	contentEncoding    string            // Content-Encoding of the object if known
+	contentLanguage    string            // Content-Language of the object if known
 
 	// Metadata as pointers to strings as they often won't be present
 	storageTier *string // e.g. Standard
@@ -114,6 +118,9 @@ func (o *Object) decodeMetaDataHead(info *objectstorage.HeadObjectResponse) (err
 		info.ContentMd5,
 		info.ContentEncoding,
 		info.ContentType,
+		info.CacheControl,
+		info.ContentDisposition,
+		info.ContentLanguage,
 		info.LastModified,
 		info.StorageTier,
 		info.OpcMeta)
@@ -125,6 +132,9 @@ func (o *Object) decodeMetaDataObject(info *objectstorage.GetObjectResponse) (er
 		info.ContentMd5,
 		info.ContentEncoding,
 		info.ContentType,
+		info.CacheControl,
+		info.ContentDisposition,
+		info.ContentLanguage,
 		info.LastModified,
 		info.StorageTier,
 		info.OpcMeta)
@@ -135,6 +145,9 @@ func (o *Object) setMetaData(
 	contentMd5 *string,
 	contentEncoding *string,
 	contentType *string,
+	cacheControl *string,
+	contentDisposition *string,
+	contentLanguage *string,
 	lastModified *common.SDKTime,
 	storageTier any,
 	meta map[string]string) error {
@@ -167,6 +180,18 @@ func (o *Object) setMetaData(
 	}
 	if contentType != nil {
 		o.mimeType = *contentType
+	}
+	if cacheControl != nil {
+		o.cacheControl = *cacheControl
+	}
+	if contentDisposition != nil {
+		o.contentDisposition = *contentDisposition
+	}
+	if contentEncoding != nil {
+		o.contentEncoding = *contentEncoding
+	}
+	if contentLanguage != nil {
+		o.contentLanguage = *contentLanguage
 	}
 	if storageTier == nil || storageTier == "" {
 		o.storageTier = storageTierMap[standard]
@@ -309,8 +334,7 @@ func (o *Object) SetModTime(ctx context.Context, modTime time.Time) error {
 		return err
 	}
 	o.meta[metaMtime] = swift.TimeToFloatString(modTime)
-	_, err = o.fs.Copy(ctx, o, o.remote)
-	return err
+	return o.fs.copy(ctx, o, o, o.meta)
 }
 
 // Storable returns if this object is storable
@@ -543,6 +567,9 @@ func (o *Object) applyPartUploadOptions(putReq *objectstorage.PutObjectRequest, 
 }
 
 func metadataWithOpcPrefix(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
 	dst := make(map[string]string)
 	for lowerKey, value := range src {
 		if !strings.HasPrefix(lowerKey, ociMetaPrefix) {

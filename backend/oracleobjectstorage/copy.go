@@ -4,10 +4,12 @@ package oracleobjectstorage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/ncw/swift/v2"
 	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 	"github.com/rclone/rclone/fs"
 )
@@ -28,12 +30,20 @@ func (f *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object,
 		// fs.Debugf(src, "Can't copy - not same remote type")
 		return nil, fs.ErrorCantCopy
 	}
+	var metadata fs.Metadata
+	if fs.GetConfig(ctx).Metadata {
+		var err error
+		metadata, _, err = f.copyMetadata(ctx, srcObj)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Temporary Object under construction
 	dstObj := &Object{
 		fs:     f,
 		remote: remote,
 	}
-	err := f.copy(ctx, dstObj, srcObj)
+	err := f.copy(ctx, srcObj, dstObj, metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -59,6 +69,19 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	dstBucket, dstPath := f.split(remote)
 	if srcBucket != dstBucket {
 		return nil, fs.ErrorCantMove
+	}
+	if fs.GetConfig(ctx).Metadata {
+		_, changed, err := f.copyMetadata(ctx, srcObj)
+		if err != nil {
+			if errors.Is(err, fs.ErrorCantCopy) {
+				return nil, fs.ErrorCantMove
+			}
+			return nil, err
+		}
+		if changed {
+			// OCI RenameObject cannot change metadata.
+			return nil, fs.ErrorCantMove
+		}
 	}
 	err := f.renameObject(ctx, srcBucket, srcPath, dstPath)
 	if err != nil {
@@ -89,11 +112,8 @@ func (f *Fs) renameObject(ctx context.Context, bucketName, sourceName, newName s
 	return nil
 }
 
-// copy does a server-side copy from dstObj <- srcObj
-//
-// If newInfo is nil then the metadata will be copied otherwise it
-// will be replaced with newInfo
-func (f *Fs) copy(ctx context.Context, dstObj *Object, srcObj *Object) (err error) {
+// copy copies srcObj to dstObj using OCI CopyObject.
+func (f *Fs) copy(ctx context.Context, srcObj *Object, dstObj *Object, metadata fs.Metadata) (err error) {
 	srcBucket, srcPath := srcObj.split()
 	dstBucket, dstPath := dstObj.split()
 	if dstBucket != srcBucket {
@@ -114,7 +134,7 @@ func (f *Fs) copy(ctx context.Context, dstObj *Object, srcObj *Object) (err erro
 		DestinationNamespace:      new(dstObj.fs.opt.Namespace),
 		DestinationBucket:         new(dstBucket),
 		DestinationObjectName:     new(dstPath),
-		DestinationObjectMetadata: metadataWithOpcPrefix(srcObj.meta),
+		DestinationObjectMetadata: metadataWithOpcPrefix(metadata),
 	}
 	req := objectstorage.CopyObjectRequest{
 		NamespaceName:     new(srcObj.fs.opt.Namespace),
@@ -144,6 +164,55 @@ func (f *Fs) copy(ctx context.Context, dstObj *Object, srcObj *Object) (err erro
 		return err
 	}
 	return err
+}
+
+// copyMetadata returns metadata which OCI CopyObject can replace and whether it differs from the source.
+func (f *Fs) copyMetadata(ctx context.Context, src *Object) (metadata fs.Metadata, changed bool, err error) {
+	metadata, err = fs.GetMetadataOptions(ctx, f, src, fs.MetadataAsOpenOptions(ctx))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read metadata from source object: %w", err)
+	}
+	sourceMetadata, err := src.Metadata(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read source metadata: %w", err)
+	}
+	changed = !metadataEqual(metadata, sourceMetadata)
+	for _, key := range []string{
+		"cache-control",
+		"content-disposition",
+		"content-encoding",
+		"content-language",
+		"content-type",
+	} {
+		if metadata[key] != sourceMetadata[key] {
+			// OCI CopyObject cannot change HTTP metadata headers.
+			return nil, true, fs.ErrorCantCopy
+		}
+		delete(metadata, key)
+	}
+	modTime := src.ModTime(ctx)
+	if mtime, ok := metadata[metaMtime]; ok {
+		if parsed, err := time.Parse(time.RFC3339Nano, mtime); err == nil {
+			modTime = parsed
+		} else {
+			fs.Debugf(src, "failed to parse metadata %s: %q: %v", metaMtime, mtime, err)
+		}
+	}
+	metadata[metaMtime] = swift.TimeToFloatString(modTime)
+	return metadata, changed, nil
+}
+
+// metadataEqual reports whether a and b contain the same metadata.
+func metadataEqual(a, b fs.Metadata) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if b[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 func copyObjectWaitForWorkRequest(ctx context.Context, wID *string, entityType string, timeout time.Duration,

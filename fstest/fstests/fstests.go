@@ -1559,6 +1559,11 @@ func Run(t *testing.T, opt *Opt) {
 						"potato": "royal",
 					}
 					newO, err := doMove(ctx, o, newName)
+					if errors.Is(err, fs.ErrorCantMove) {
+						// Exercise the normal Move fallback when the backend cannot
+						// apply metadata as part of its server-side move.
+						newO, err = operations.Move(ctx, f, nil, newName, o)
+					}
 					require.NoError(t, err)
 					file.Path = newName
 					file.ModTime = t2

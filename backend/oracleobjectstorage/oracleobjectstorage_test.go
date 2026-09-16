@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ncw/swift/v2"
+	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
@@ -99,6 +101,65 @@ func gz(t *testing.T, s string) string {
 func md5sum(t *testing.T, s string) string {
 	hash := md5.Sum([]byte(s))
 	return fmt.Sprintf("%x", hash)
+}
+
+func TestMetadata(t *testing.T) {
+	stringPtr := func(s string) *string { return &s }
+	lastModified := common.SDKTime{Time: fstest.Time("2001-02-03T04:05:06Z")}
+	mtime, err := swift.FloatStringToTime("987654321.0")
+	require.NoError(t, err)
+	o := &Object{fs: &Fs{}}
+	err = o.decodeMetaDataHead(&objectstorage.HeadObjectResponse{
+		CacheControl:       stringPtr("max-age=60"),
+		ContentDisposition: stringPtr("attachment"),
+		ContentEncoding:    stringPtr("gzip"),
+		ContentLanguage:    stringPtr("en"),
+		ContentType:        stringPtr("text/plain"),
+		LastModified:       &lastModified,
+		OpcMeta: map[string]string{
+			"potato":    "jersey",
+			metaMtime:   "987654321.0",
+			metaMD5Hash: "ignored",
+		},
+	})
+	require.NoError(t, err)
+
+	metadata, err := o.Metadata(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, fs.Metadata{
+		"cache-control":       "max-age=60",
+		"content-disposition": "attachment",
+		"content-encoding":    "gzip",
+		"content-language":    "en",
+		"content-type":        "text/plain",
+		"potato":              "jersey",
+		"mtime":               mtime.Format(time.RFC3339Nano),
+		"btime":               lastModified.Time.Format(time.RFC3339Nano),
+	}, metadata)
+}
+
+func TestCopyMetadata(t *testing.T) {
+	ctx, ci := fs.AddConfig(context.Background())
+	ci.Metadata = true
+	src := &Object{
+		fs: &Fs{ci: ci},
+		meta: map[string]string{
+			metaMtime: "987654321.0",
+			"potato":  "jersey",
+		},
+	}
+	f := &Fs{}
+
+	metadata, changed, err := f.copyMetadata(ctx, src)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, "987654321", metadata[metaMtime])
+
+	ci.MetadataSet = fs.Metadata{"potato": "royal"}
+	metadata, changed, err = f.copyMetadata(ctx, src)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, "royal", metadata["potato"])
 }
 
 // InternalTestGzipEncoding tests that a file uploaded with
